@@ -1,0 +1,49 @@
+name: Inventory checks
+on:
+  push:
+    branches: [master]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: inventory-checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: inventory-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Verify no private configuration or export files
+        run: |
+          node --input-type=module <<'JS'
+          import { execFileSync } from 'node:child_process';
+          const files = execFileSync('git', ['ls-files', '-z'], {encoding: 'utf8'}).split('\0').filter(Boolean);
+          const prohibited = files.filter(path => {
+            const name = path.split('/').at(-1);
+            if (/^\.env(?:\.|$)/i.test(name)) return !/^\.env\.example$/i.test(name);
+            return /\.(?:pem|p12|pfx|key|kdbx|xlsx|xls|csv|pdf|sqlite|db)$/i.test(name)
+              || /^(?:credentials|secrets|service-account)(?:\.[^/]+)?$/i.test(name);
+          });
+          if (prohibited.length) {
+            console.error(`Blocked ${prohibited.length} potentially sensitive tracked file(s). Review filenames privately; do not upload business records.`);
+            process.exit(1);
+          }
+          JS
+      - name: Install and audit locked dependencies if present
+        run: |
+          node -e 'const p=require("./package.json"); if(Object.keys({...p.dependencies,...p.devDependencies,...p.optionalDependencies}).length && !require("fs").existsSync("package-lock.json")) process.exit(1)'
+          if [ -f package-lock.json ]; then
+            npm ci --ignore-scripts
+            npm audit --audit-level=high
+          fi
+      - name: Check JavaScript syntax
+        run: find src tests -type f -name '*.js' -print0 | xargs -0 -n 1 node --check
+      - name: Run tests and baseline coverage gate
+        run: node --test --experimental-test-coverage --test-coverage-lines=80 --test-coverage-branches=24 --test-coverage-functions=100
